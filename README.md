@@ -14,13 +14,13 @@
 上传到你的 GitHub 后（假设仓库是 `你的用户名/cnspeed`，默认分支 `main`）：
 
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/你的用户名/cnspeed/main/cnspeed.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/pandafastvpn/cntest/main/cnspeed.sh)
 ```
 
 或者直接下载后运行：
 
 ```bash
-curl -Ls -o cnspeed.sh https://raw.githubusercontent.com/你的用户名/cnspeed/main/cnspeed.sh
+curl -Ls -o cnspeed.sh https://raw.githubusercontent.com/pandafastvpn/cntest/main/cnspeed.sh
 bash cnspeed.sh
 ```
 
