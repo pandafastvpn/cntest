@@ -11,7 +11,7 @@
 #                        [-o 文件] [-y] [-n] [-u JSON地址] [-h] [-V]
 # =============================================================================
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 ESC=$'\033'
 
 # ----------------------------- 参数默认值 ------------------------------------
@@ -20,6 +20,7 @@ AUTO_YES=0
 NO_INSTALL=0
 FULL_IP=0
 MODE_JSON=0
+DEBUG=0
 OUT_FILE=""
 SERVERS_PER=2
 PROVIDERS="ct,cu,cm"
@@ -67,6 +68,9 @@ init_lang() {
     L_DONE="Done."
     L_BAD_ARG="Unknown option"
     L_HELP_TIP="Run with -h for help."
+    L_NOT_OOKLA="Detected a non-Ookla speedtest; the official Speedtest CLI will be used instead."
+    L_ALL_FAIL="All servers failed. Re-run with -d to see raw errors."
+    L_MANUAL_DIAG="Manual check: speedtest --accept-gdpr --accept-license -f json -s 5396; echo exit=\$?"
   else
     L_BANNER_TITLE="中国大陆（含大湾区）三网测速"
     L_SUBTITLE="仅保留 SPEEDTEST.NET 测速模块 · 裁剪自 xykt/NetQuality"
@@ -91,6 +95,9 @@ init_lang() {
     L_DONE="测速完成。"
     L_BAD_ARG="未知参数"
     L_HELP_TIP="使用 -h 查看帮助。"
+    L_NOT_OOKLA="检测到非 Ookla 版 speedtest，将改用官方 Speedtest CLI。"
+    L_ALL_FAIL="全部服务器均失败。可加 -d 重新运行查看每次的原始报错。"
+    L_MANUAL_DIAG="手动诊断: speedtest --accept-gdpr --accept-license -f json -s 5396; echo exit=\$?"
   fi
 }
 
@@ -110,6 +117,7 @@ Usage: bash cnspeed.sh [options]
   -o, --output <file>      Also append plain-text result to file
   -y, --yes                Auto-confirm dependency installation
   -n, --no-install         Never install anything
+  -d, --debug              Show raw speedtest command output for each attempt
   -u, --url <json-url>     Use custom server list (same format as xykt/NetQuality ref/speedtest_cn.json)
   --no-color               Disable colors
   -h, --help               Show this help
@@ -130,6 +138,7 @@ cnspeed.sh — 中国大陆（含大湾区）三网测速，仅 SPEEDTEST.NET �
   -o, --output <文件>      同时把纯文本结果写入文件
   -y, --yes                自动确认安装依赖
   -n, --no-install         不安装任何依赖（缺依赖直接报错）
+  -d, --debug              显示每次测速的原始命令与输出（排查失败原因）
   -u, --url <JSON地址>     自定义服务器清单（格式同 xykt/NetQuality 的 ref/speedtest_cn.json）
   --no-color               关闭颜色输出
   -h, --help               显示帮助
@@ -148,6 +157,7 @@ parse_args() {
       -p|--providers)  shift; PROVIDERS="${1:-}" ;;
       -s|--servers)    shift; SERVERS_PER="${1:-}" ;;
       -g|--gba)        GBA_PRIORITY=1 ;;
+      -d|--debug)      DEBUG=1 ;;
       -f|--full-ip)    FULL_IP=1 ;;
       -j|--json)       MODE_JSON=1 ;;
       -o|--output)     shift; OUT_FILE="${1:-}" ;;
@@ -300,17 +310,41 @@ install_speedtest_cli() {
     as_root apk add --no-cache gcompat libstdc++ >/dev/null 2>&1
   fi
 
-  command -v speedtest >/dev/null 2>&1
+  is_ookla_cli
+}
+
+# 是否为 Ookla 官方 CLI（排除 Debian 的 speedtest-cli / Python 版等同名命令）
+is_ookla_cli() {
+  command -v speedtest >/dev/null 2>&1 || return 1
+  speedtest --version 2>&1 | head -n 2 | grep -qi 'ookla'
+}
+
+get_cli_version() {
+  CLI_VER=""
+  is_ookla_cli || return 0
+  CLI_VER=$(speedtest --version 2>&1 | head -n 1 | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+(\.[0-9]+)+$/) { print $i; exit } }')
 }
 
 ensure_dependencies() {
-  local missing="" pkg_missing=""
+  local missing="" pkg_missing="" non_ookla=0
 
   command -v curl >/dev/null 2>&1 || { missing="$missing curl"; pkg_missing="$pkg_missing curl"; }
   command -v jq   >/dev/null 2>&1 || { missing="$missing jq";   pkg_missing="$pkg_missing jq"; }
-  command -v speedtest >/dev/null 2>&1 || missing="$missing speedtest"
+  if command -v speedtest >/dev/null 2>&1; then
+    if ! is_ookla_cli; then
+      non_ookla=1
+      missing="$missing speedtest"
+    fi
+  else
+    missing="$missing speedtest"
+  fi
 
   [ -z "$missing" ] && return 0
+
+  if [ "$non_ookla" -eq 1 ]; then
+    info "$L_NOT_OOKLA"
+    info "  $(command -v speedtest): $(speedtest --version 2>&1 | head -n 1)"
+  fi
 
   if [ "$NO_INSTALL" -eq 1 ]; then
     die "$L_MISSING$missing  (-n / --no-install)"
@@ -333,7 +367,7 @@ ensure_dependencies() {
     install_base_packages $pkg_missing >/dev/null 2>&1 || true
   fi
 
-  if ! command -v speedtest >/dev/null 2>&1; then
+  if ! is_ookla_cli; then
     info "$L_INSTALL_SPEEDTEST"
     install_speedtest_cli >/dev/null 2>&1 || true
   fi
@@ -341,7 +375,7 @@ ensure_dependencies() {
   local still=""
   command -v curl >/dev/null 2>&1 || still="$still curl"
   command -v jq   >/dev/null 2>&1 || still="$still jq"
-  command -v speedtest >/dev/null 2>&1 || still="$still speedtest"
+  is_ookla_cli || still="$still speedtest"
 
   if [ -n "$still" ]; then
     die "$L_INSTALL_FAIL$still"
@@ -451,18 +485,40 @@ if command -v timeout >/dev/null 2>&1 && timeout 1 true </dev/null >/dev/null 2>
   HAVE_TIMEOUT=1
 fi
 
-# 输出 JSON（失败返回非 0）
+# 结果写回全局 RESULT_JSON（成功返回 0），失败原因写 LAST_ERR
+LAST_ERR=""
+RESULT_JSON=""
 run_speedtest() {
   local sid="$1" raw json
+  local -a cmd
+  LAST_ERR=""
+  RESULT_JSON=""
   if [ "$HAVE_TIMEOUT" -eq 1 ]; then
-    raw=$(timeout 150 speedtest --accept-gdpr --accept-license -f json -s "$sid" 2>&1)
+    cmd=(timeout 150 speedtest --accept-gdpr --accept-license -f json -s "$sid")
   else
-    raw=$(speedtest --accept-gdpr --accept-license -f json -s "$sid" 2>&1)
+    cmd=(speedtest --accept-gdpr --accept-license -f json -s "$sid")
+  fi
+  if [ "$DEBUG" -eq 1 ]; then
+    info "    cmd: ${cmd[*]}"
+  fi
+  raw=$("${cmd[@]}" 2>&1)
+  if [ "$DEBUG" -eq 1 ]; then
+    info "    raw: $(printf '%s' "$raw" | tr '\r\n' '  ' | cut -c1-400)"
   fi
   json=$(printf '%s\n' "$raw" | sed -n '/^{/,/^}/p')
-  [ -z "$json" ] && return 1
-  printf '%s\n' "$json" | jq -e '.download.bandwidth != null and .upload.bandwidth != null' >/dev/null 2>&1 || return 1
-  printf '%s\n' "$json"
+  if [ -z "$json" ]; then
+    LAST_ERR=$(printf '%s\n' "$raw" | tr -d '\r' | grep -m1 -E '\[error\]|rror' | head -n 1)
+    [ -z "$LAST_ERR" ] && LAST_ERR=$(printf '%s\n' "$raw" | tr -d '\r' | grep -v '^[[:space:]]*$' | head -n 1)
+    [ -z "$LAST_ERR" ] && LAST_ERR="no output (timeout?)"
+    return 1
+  fi
+  if ! printf '%s\n' "$json" | jq -e '.download.bandwidth != null and .upload.bandwidth != null' >/dev/null 2>&1; then
+    LAST_ERR=$(printf '%s\n' "$json" | jq -r '.error.message // .error // "invalid result"' 2>/dev/null | head -n 1)
+    [ -z "$LAST_ERR" ] && LAST_ERR="invalid result"
+    return 1
+  fi
+  RESULT_JSON="$json"
+  return 0
 }
 
 # 字节/秒 -> Mbps（保留 1 位小数）
@@ -557,10 +613,10 @@ print_banner() {
   emit "$(printf '%s%s%s' "$C_BOLD" "$(pad "$L_BANNER_TITLE" 80)" "$C_RESET")"
   emit "$(printf '%s%s%s' "$C_DIM" "$(pad "$L_SUBTITLE" 80)" "$C_RESET")"
   emit "$line"
-  emit "$(printf '%s%s%s %s   %s%s%s %s   %s%s%s v%s' \
+  emit "$(printf '%s%s%s %s   %s%s%s %s   %s%s%s v%s%s' \
     "$C_DIM" "$L_IP_LABEL" "$C_RESET" "${IP_SHOW:-n/a}" \
     "$C_DIM" "$L_TIME_LABEL" "$C_RESET" "$NOW" \
-    "$C_DIM" "$L_VER_LABEL" "$C_RESET" "$VERSION")"
+    "$C_DIM" "$L_VER_LABEL" "$C_RESET" "$VERSION" "${CLI_VER:+ / CLI $CLI_VER}")"
   emit "$line"
 }
 
@@ -596,7 +652,8 @@ run_tests() {
 
       info "  $L_TESTING: $pname $name (#$sid)"
 
-      if json=$(run_speedtest "$sid"); then
+      if run_speedtest "$sid"; then
+        json="$RESULT_JSON"
         up_bw=$(printf '%s' "$json" | jq -r '.upload.bandwidth // empty')
         down_bw=$(printf '%s' "$json" | jq -r '.download.bandwidth // empty')
         up=$(to_mbps "$up_bw")
@@ -623,7 +680,14 @@ run_tests() {
           --arg recv_latency_ms "$dlat" \
           '{provider:$provider, provider_zh:$provider_zh, city:$city, city_zh:$city_zh, server_id:$server_id, send_mbps:$send_mbps, send_latency_ms:$send_latency_ms, recv_mbps:$recv_mbps, recv_latency_ms:$recv_latency_ms}')")
       else
-        emit "$(printf '%s%s%s %s%s%s' "$C_CYAN" "$(pad "$name" 18 left)" "$C_RESET" "$C_RED" "$L_FAILED" "$C_RESET")"
+        if [ -n "$LAST_ERR" ]; then
+          emit "$(printf '%s%s%s %s%s%s  %s%s%s' \
+            "$C_CYAN" "$(pad "$name" 18 left)" "$C_RESET" \
+            "$C_RED" "$L_FAILED" "$C_RESET" \
+            "$C_DIM" "$(printf '%s' "$LAST_ERR" | tr -d '\r' | cut -c1-72)" "$C_RESET")"
+        else
+          emit "$(printf '%s%s%s %s%s%s' "$C_CYAN" "$(pad "$name" 18 left)" "$C_RESET" "$C_RED" "$L_FAILED" "$C_RESET")"
+        fi
       fi
     done
 
@@ -634,6 +698,10 @@ run_tests() {
 
   if [ "$total_ok" -eq 0 ]; then
     warn "$L_NONE"
+    if [ "$DEBUG" -eq 0 ]; then
+      info "  $L_ALL_FAIL"
+    fi
+    info "  $L_MANUAL_DIAG"
   fi
 }
 
@@ -694,6 +762,7 @@ main() {
   init_lang
 
   ensure_dependencies
+  get_cli_version
   load_servers
   get_ip
 
